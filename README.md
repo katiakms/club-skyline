@@ -46,7 +46,7 @@ python .\main.py 973 --year 2026
 python .\main.py https://www.weglide.org/club/973 --year 2026
 ```
 
-To also save the raw API response as `outputs/<club-slug>-raw.json`:
+To also save the raw API response as `outputs/<club-slug>-<year>-raw.json`:
 
 ```powershell
 python .\main.py 973 --year 2026 --dump raw.json
@@ -58,15 +58,15 @@ All generated files are written to the `outputs/` directory next to the script.
 CSV and STL filenames begin with a lowercase, hyphenated slug of the registered
 club name (for example, `cvv-cta`).
 
-- `<club-slug>-flights.csv`: one row per flight, with its ID, date, takeoff and
+- `<club-slug>-<year>-flights.csv`: one row per flight, with its ID, date, takeoff and
   landing times, aircraft, airport, pilot name, duration in hours, and scored
   distance in kilometers. The CSV also includes `duration_rank` and
   `distance_rank` for ranking flights.
-- `<club-slug>-flights-per-day.csv`: one row per calendar day, with the number of flights.
-- `<club-slug>-hours-per-day.csv`: one row per calendar day, with total flight hours.
-- `<club-slug>-raw.json` (optional): raw flight records returned by the API when
+- `<club-slug>-<year>-flights-per-day.csv`: one row per calendar day, with the number of flights.
+- `<club-slug>-<year>-hours-per-day.csv`: one row per calendar day, with total flight hours.
+- `<club-slug>-<year>-raw.json` (optional): raw flight records returned by the API when
   `--dump` is used.
-- `club-index.json`: maps WeGlide club IDs to names, slugs, and the year of the saved CSVs.
+- `club-index.json`: maps WeGlide club IDs to names, slugs, and years with saved CSVs.
 
 The daily CSVs include every day of the selected year, including days with zero
 flights.
@@ -77,11 +77,13 @@ After writing the CSV files, the script asks whether to generate two STL skyline
 Answer `y` or `yes` to continue; pressing Enter or answering `n` keeps the CSV files
 and skips STL generation.
 
-On later runs, if CSVs for the club are already present, the script displays a menu:
-download them again from WeGlide, generate STL files from the saved daily CSVs without
-making API requests, or cancel. The saved year is shown in the menu. One CSV set is
-kept per club; downloading another year replaces that club's saved CSVs. Only
-club-specific CSVs recorded in `club-index.json` are considered cached.
+On later runs, if CSVs for the requested club and year are already present, the script
+displays a menu to download them again from WeGlide, generate STL files from those
+saved daily CSVs without making API requests, or cancel. Each club and year has its own
+CSV set, so downloading another year keeps the existing files. If the club has CSVs for
+other years but not the requested year, the menu identifies those years and offers to
+download the requested year. Older CSVs without a year in their filenames remain
+available for their recorded year until that year is downloaded again.
 
 `stl_generator.py` creates the STL models from the saved daily CSVs; it does not
 require the separate `gh-skyline` repository or Go. Each model has a wedge-shaped

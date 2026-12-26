@@ -14,10 +14,10 @@ Usage:
   python main.py 973 --year 2026 --dump raw.json   # Raw JSON for inspecting fields
 
 Outputs (one value per day of the year, including days with zero):
-  outputs/<club-slug>-flights.csv           one flight per row (pilot, duration and distance)
-  outputs/<club-slug>-flights-per-day.csv   date,value   (number of flights per day)
-  outputs/<club-slug>-hours-per-day.csv     date,value   (total flight hours per day)
-  --dump raw.json saves raw JSON to outputs/<club-slug>-raw.json
+  outputs/<club-slug>-<year>-flights.csv           one flight per row
+  outputs/<club-slug>-<year>-flights-per-day.csv   date,value (flights per day)
+  outputs/<club-slug>-<year>-hours-per-day.csv     date,value (hours per day)
+  --dump raw.json saves raw JSON to outputs/<club-slug>-<year>-raw.json
 
 After writing the CSVs, the script can optionally generate two custom STL models
 with a wedge-shaped base, raised daily columns, and Portuguese calendar labels.
@@ -160,7 +160,15 @@ def club_slug(name):
     return slug
 
 
-def club_csv_paths(slug):
+def club_csv_paths(slug, year):
+    return {
+        "flights": OUTPUT_DIR / f"{slug}-{year}-flights.csv",
+        "flights_per_day": OUTPUT_DIR / f"{slug}-{year}-flights-per-day.csv",
+        "hours_per_day": OUTPUT_DIR / f"{slug}-{year}-hours-per-day.csv",
+    }
+
+
+def legacy_club_csv_paths(slug):
     return {
         "flights": OUTPUT_DIR / f"{slug}-flights.csv",
         "flights_per_day": OUTPUT_DIR / f"{slug}-flights-per-day.csv",
@@ -200,7 +208,11 @@ def unique_club_slug(name, club_id, index):
     slug = base
     suffix = 1
     while slug in used or (
-        slug != current_slug and any(path.exists() for path in club_csv_paths(slug).values())
+        slug != current_slug
+        and (
+            any(path.exists() for path in legacy_club_csv_paths(slug).values())
+            or any(OUTPUT_DIR.glob(f"{slug}-????-flights.csv"))
+        )
     ):
         suffix += 1
         slug = f"{base}-{club_id}" if suffix == 2 else f"{base}-{club_id}-{suffix}"
@@ -284,6 +296,37 @@ def club_name_from_flights(flights):
     return names.pop() if names else ""
 
 
+def cached_years(entry, club):
+    years = set()
+    stored_years = entry.get("years", [])
+    if not isinstance(stored_years, list):
+        sys.exit(f"Invalid cached years for club {club} in {CLUB_INDEX_PATH}.")
+    for value in stored_years:
+        try:
+            years.add(int(value))
+        except (TypeError, ValueError):
+            sys.exit(f"Invalid cached year for club {club} in {CLUB_INDEX_PATH}.")
+    for key in ("year", "legacy_year"):
+        if key in entry:
+            try:
+                years.add(int(entry[key]))
+            except (TypeError, ValueError):
+                sys.exit(f"Invalid cached year for club {club} in {CLUB_INDEX_PATH}.")
+    return years
+
+
+def cached_club_csv_paths(slug, year, entry):
+    legacy_year = entry.get("legacy_year", entry.get("year"))
+    try:
+        uses_legacy_paths = int(legacy_year) == year
+    except (TypeError, ValueError):
+        uses_legacy_paths = False
+    legacy_paths = legacy_club_csv_paths(slug)
+    if uses_legacy_paths and any(path.is_file() for path in legacy_paths.values()):
+        return legacy_paths
+    return club_csv_paths(slug, year)
+
+
 def choose_existing_csv_action(club, year, entry):
     if entry is None:
         return "download", None
@@ -296,24 +339,41 @@ def choose_existing_csv_action(club, year, entry):
         sys.exit(f"Invalid club name for club {club} in {CLUB_INDEX_PATH}.")
     if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
         sys.exit(f"Invalid club slug for club {club} in {CLUB_INDEX_PATH}.")
-    try:
-        cached_year = int(entry["year"])
-    except (KeyError, TypeError, ValueError):
-        sys.exit(f"Invalid cached year for club {club} in {CLUB_INDEX_PATH}.")
-
-    paths = club_csv_paths(slug)
+    available_years = cached_years(entry, club)
+    paths = cached_club_csv_paths(slug, year, entry)
     existing = [path for path in paths.values() if path.is_file()]
+    have_daily_csvs = (
+        paths["flights_per_day"].is_file() and paths["hours_per_day"].is_file()
+    )
     if not existing:
+        other_years = sorted(
+            cached_year
+            for cached_year in available_years - {year}
+            if any(
+                path.is_file()
+                for path in cached_club_csv_paths(slug, cached_year, entry).values()
+            )
+        )
+        if other_years:
+            years_text = ", ".join(str(cached_year) for cached_year in other_years)
+            print(f"Saved CSVs found for {name} (club {club}, year(s) {years_text}).")
+            print(f"No saved CSVs found for {year}; downloading will keep other years.")
+            print(f"1) Download CSVs for {year} (uses WeGlide API requests)")
+            print("2) Cancel")
+            try:
+                answer = input("Choose an option [1/2]: ").strip()
+            except EOFError:
+                return "cancel", None
+            return ("download", None) if answer == "1" else ("cancel", None)
         return "download", None
 
-    have_daily_csvs = paths["flights_per_day"].is_file() and paths["hours_per_day"].is_file()
-    print(f"Saved CSVs found for {name} (club {club}, year {cached_year}).")
+    print(f"Saved CSVs found for {name} (club {club}, year {year}).")
     missing = [path.name for path in paths.values() if not path.is_file()]
     if missing:
         print(f"Missing files: {', '.join(missing)}")
     print(f"1) Download CSVs again for {year} (uses WeGlide API requests)")
     if have_daily_csvs:
-        print(f"2) Generate STL files from saved CSVs for {cached_year} (no API requests)")
+        print(f"2) Generate STL files from saved CSVs for {year} (no API requests)")
     else:
         print("2) STL generation is unavailable because daily CSVs are missing")
     print("3) Cancel")
@@ -365,7 +425,7 @@ def main():
     ap.add_argument(
         "--dump",
         metavar="FILENAME",
-        help="save raw API JSON as <club-slug>-<filename> in outputs",
+        help="save raw API JSON as <club-slug>-<year>-<filename> in outputs",
     )
     ap.add_argument(
         "--save-api-key",
@@ -390,10 +450,12 @@ def main():
         print("Cancelled; saved files were left unchanged.")
         return
     if action == "stl":
-        paths = club_csv_paths(selected_entry["slug"])
+        paths = cached_club_csv_paths(
+            selected_entry["slug"], a.year, selected_entry
+        )
         generate_skyline_stls(
             selected_entry["slug"],
-            int(selected_entry["year"]),
+            a.year,
             paths,
             selected_entry["name"],
             language=a.language,
@@ -471,9 +533,11 @@ def main():
         sys.exit(f"WeGlide did not return a name for club {club}.")
 
     slug = unique_club_slug(club_name, club, index)
-    paths = club_csv_paths(slug)
+    paths = club_csv_paths(slug, a.year)
     if a.dump:
-        with open(OUTPUT_DIR / f"{slug}-{a.dump}", "w", encoding="utf-8") as fh:
+        with open(
+            OUTPUT_DIR / f"{slug}-{a.year}-{a.dump}", "w", encoding="utf-8"
+        ) as fh:
             json.dump(flights, fh, ensure_ascii=False, indent=2)
 
     rows, per_flights, per_hours = [], defaultdict(int), defaultdict(float)
@@ -510,7 +574,22 @@ def main():
         w.writeheader()
         w.writerows(rows)
 
-    index[str(club)] = {"name": club_name, "slug": slug, "year": a.year}
+    previous_entry = entry if isinstance(entry, dict) else {}
+    years = cached_years(previous_entry, club) if previous_entry else set()
+    years.add(a.year)
+    updated_entry = {
+        "name": club_name,
+        "slug": slug,
+        "years": sorted(years),
+    }
+    legacy_year = previous_entry.get(
+        "legacy_year", previous_entry.get("year")
+    )
+    if legacy_year is not None and int(legacy_year) != a.year and any(
+        path.is_file() for path in legacy_club_csv_paths(slug).values()
+    ):
+        updated_entry["legacy_year"] = int(legacy_year)
+    index[str(club)] = updated_entry
     save_club_index(index)
     print(f"{len(rows)} flights across {len(per_flights)} days -> {paths['flights_per_day']}, "
           f"{paths['hours_per_day']}, {paths['flights']}",
