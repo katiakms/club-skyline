@@ -14,7 +14,7 @@ Usage:
   python main.py 973 --year 2026 --dump raw.json   # Raw JSON for inspecting fields
 
 Outputs (one value per day of the year, including days with zero):
-  outputs/<club-slug>-flights.csv           one flight per row (details; no pilot names)
+  outputs/<club-slug>-flights.csv           one flight per row (pilot, duration and distance)
   outputs/<club-slug>-flights-per-day.csv   date,value   (number of flights per day)
   outputs/<club-slug>-hours-per-day.csv     date,value   (total flight hours per day)
   --dump raw.json saves raw JSON to outputs/<club-slug>-raw.json
@@ -26,8 +26,8 @@ NOTE: API parameter and field names are based on partial documentation and need
 verification. Check https://api.weglide.org/docs (GET /v1/flight) and adjust
 constants marked TO CONFIRM. The API limit is 60 requests per key per day.
 """
-import argparse, csv, ctypes, getpass, json, os, re, sys, unicodedata, urllib.parse, urllib.request
-from urllib.error import HTTPError
+import argparse, csv, ctypes, getpass, json, math, os, re, sys, unicodedata, urllib.parse, urllib.request
+from urllib.error import HTTPError, URLError
 from ctypes import wintypes
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -254,6 +254,15 @@ def flight_hours(f):
     return round((b - a).total_seconds() / 3600, 2) if a and b else 0.0
 
 
+def flight_distance_km(f):
+    value = g(f, "contest", "distance", default="")
+    try:
+        distance = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return round(distance, 2) if math.isfinite(distance) and distance >= 0 else 0.0
+
+
 def write_series(name, series, year, fmt):
     d, end = date(year, 1, 1), date(year, 12, 31)
     with open(OUTPUT_DIR / name, "w", newline="", encoding="utf-8") as fh:
@@ -426,6 +435,15 @@ def main():
             file=sys.stderr,
         )
         return
+    except (URLError, TimeoutError) as error:
+        reason = getattr(error, "reason", error)
+        print(
+            f"Could not connect to WeGlide ({reason}). No new CSV files were saved; "
+            "existing files were left unchanged. Check your internet connection and "
+            "try again.",
+            file=sys.stderr,
+        )
+        return
 
     club_name = club_name_from_flights(flights)
     if not club_name and entry:
@@ -437,6 +455,15 @@ def main():
             print(
                 "WeGlide's daily API limit was reached while retrieving the club name. "
                 "No new CSV files were saved; existing files were left unchanged.",
+                file=sys.stderr,
+            )
+            return
+        except (URLError, TimeoutError) as error:
+            reason = getattr(error, "reason", error)
+            print(
+                f"Could not connect to WeGlide while retrieving the club name ({reason}). "
+                "No new CSV files were saved; existing files were left unchanged. "
+                "Check your internet connection and try again.",
                 file=sys.stderr,
             )
             return
@@ -455,16 +482,31 @@ def main():
         if not day.startswith(str(a.year)):
             continue
         h = flight_hours(f)
+        distance_km = flight_distance_km(f)
         per_flights[day] += 1
         per_hours[day] += h
         rows.append({"id": g(f, "id"), "date": day, "takeoff": g(f, "takeoff_time"),
                      "landing": g(f, "landing_time"), "aircraft": g(f, "aircraft", "name"),
-                     "airport": g(f, "takeoff_airport", "name"), "hours": h})
+                     "airport": g(f, "takeoff_airport", "name"), "pilot": g(f, "user", "name"),
+                     "hours": h, "distance_km": distance_km})
+
+    for rank_field, value_field in (("duration_rank", "hours"), ("distance_rank", "distance_km")):
+        ranked_ids = [
+            row["id"]
+            for row in sorted(rows, key=lambda row: (row[value_field], row["id"]), reverse=True)
+        ]
+        rank_by_id = {flight_id: rank for rank, flight_id in enumerate(ranked_ids, start=1)}
+        for row in rows:
+            row[rank_field] = rank_by_id[row["id"]]
 
     write_series(paths["flights_per_day"].name, per_flights, a.year, int)
     write_series(paths["hours_per_day"].name, per_hours, a.year, lambda v: round(v, 2))
     with open(paths["flights"], "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()) if rows else ["id"])
+        fieldnames = [
+            "id", "date", "takeoff", "landing", "aircraft", "airport", "pilot",
+            "hours", "distance_km", "duration_rank", "distance_rank",
+        ]
+        w = csv.DictWriter(fh, fieldnames=fieldnames)
         w.writeheader()
         w.writerows(rows)
 

@@ -59,7 +59,9 @@ CSV and STL filenames begin with a lowercase, hyphenated slug of the registered
 club name (for example, `cvv-cta`).
 
 - `<club-slug>-flights.csv`: one row per flight, with its ID, date, takeoff and
-  landing times, aircraft, airport, and duration. Pilot names are not included.
+  landing times, aircraft, airport, pilot name, duration in hours, and scored
+  distance in kilometers. The CSV also includes `duration_rank` and
+  `distance_rank` for ranking flights.
 - `<club-slug>-flights-per-day.csv`: one row per calendar day, with the number of flights.
 - `<club-slug>-hours-per-day.csv`: one row per calendar day, with total flight hours.
 - `<club-slug>-raw.json` (optional): raw flight records returned by the API when
@@ -117,3 +119,6 @@ WeGlide API's daily quota may be shared with other requests using the same key.
 If WeGlide reports that the daily rate limit has been reached, the script prints a
 warning and leaves any previously saved CSVs unchanged. Try downloading again after
 the quota resets, or choose the saved CSVs to generate STL files without API calls.
+If the connection to WeGlide fails during a download, the script also leaves the
+previous CSVs unchanged; check the internet connection and select the download
+option again to retry.
